@@ -226,6 +226,17 @@ async def set_transform(clip_name: str, timeline: Optional[str] = None, occurren
 
 
 @mcp.tool()
+async def retime_clip(clip_name: str, speed_percent: float, timeline: Optional[str] = None,
+                      occurrence: int = 1, out_dir: Optional[str] = None):
+    """Muda a velocidade de um clip via ffmpeg (Resolve não expõe retime por API).
+    speed_percent: 100=normal, 125=25% mais rápido, 50=metade da velocidade.
+    Renderiza um arquivo novo, importa e SUBSTITUI o clip na timeline na mesma posição."""
+    return _ok(await asyncio.to_thread(_execute, "retime_clip", {
+        "clip_name": clip_name, "speed_percent": speed_percent, "timeline": timeline,
+        "occurrence": occurrence, "out_dir": out_dir}, timeout=1800.0))
+
+
+@mcp.tool()
 async def duplicate_timeline(source: Optional[str] = None, new_name: Optional[str] = None):
     """Duplica uma timeline (edição template-safe: preserva o modelo, edita a cópia)."""
     return _ok(await asyncio.to_thread(_execute, "duplicate_timeline", {

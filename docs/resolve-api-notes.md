@@ -143,3 +143,33 @@ ver gotcha de duração abaixo — `duration_sec` é best-effort, não garantido
 - **Trabalhar numa timeline só**: pra ajustes iterativos (corrigir corte,
   duração, silêncio), usar `delete_range` + `place_clip` na MESMA timeline
   em vez de criar `v2`/`v3`/`Final` a cada rodada — polui o bin e o projeto.
+
+## Gotchas — velocidade de clip (2026-07-25, `retime_clip`)
+
+- **Resolve não expõe retime (mudança de velocidade) via API — nem Studio,
+  nem free.** Conferido no README oficial da Scripting API: a lista completa
+  de chaves aceitas por `TimelineItem.SetProperty` não tem nenhuma de
+  velocidade/retime (só existe uma chave `"Speed"` que é de uma feature
+  totalmente diferente, geração de voz por IA). Mudar velocidade é ação
+  exclusiva de UI (botão direito → Change Clip Speed / Retime Controls).
+  Solução: `retime_clip` gera o clip já retimado via ffmpeg (fora do Resolve)
+  e importa/substitui na timeline — não é uma limitação da free, é da API
+  inteira.
+- **`-ss`/`-t` DEPOIS do `-i` interage mal com `setpts`**: como opções de
+  output, o trim é aplicado APÓS o filtro que rescala o tempo — o resultado
+  é um arquivo vazio/quebrado (poucos bytes, "No filtered frames for output
+  stream"). Sempre colocar `-ss`/`-t` ANTES do `-i` (seek de input, aplicado
+  no tempo ORIGINAL, antes do `setpts`).
+- **`-r` (frame rate) EXPLÍCITO é obrigatório na saída do ffmpeg**: sem isso,
+  o libx264 recalcula uma frame rate própria a partir do `setpts` (num teste
+  real, um fonte 30fps virou ~25fps na saída) — dessincroniza o cálculo de
+  `endFrame` (que assume a fps original) na hora de recolocar o clip na
+  timeline, resultando em duração errada (clip ficou mais longo que o
+  esperado). Sempre `-r {src_fps}` no comando.
+- **`atempo` só aceita 0.5–2.0 por instância** — pra fatores fora desse range
+  (retime extremo), encadear múltiplas instâncias (`atempo=2.0,atempo=1.3`
+  etc.) — implementado em `_atempo_chain()`.
+- **Validar arquivo de saída por TAMANHO, não só existência**: `os.path.isfile()`
+  retorna True mesmo pra um arquivo de 261 bytes corrompido (ffmpeg retornou
+  exit 0 mesmo com stream vazio) — checar `os.path.getsize() > threshold`
+  também antes de seguir pro import.

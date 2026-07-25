@@ -86,7 +86,7 @@ servidor). Teste com a tool `get_project_info`.
 `get_project_info` · `list_timelines` · `create_timeline` ·
 `duplicate_timeline` · `get_timeline_items` · `set_current_bin` ·
 `import_media` · `append_to_timeline` · `place_clip` · `add_text_title` ·
-`set_transform` · `add_marker` · `set_lut` · `delete_range` ·
+`set_transform` · `retime_clip` · `add_marker` · `set_lut` · `delete_range` ·
 `cut_silences` · `import_fcpxml` · `render`
 
 Detalhes de cada uma (parâmetros, limitações conhecidas da FREE) estão no
@@ -107,5 +107,8 @@ validados ao vivo. Resumo:
   reler a duração real do clipe inserido antes de posicionar o próximo.
 - **`ImportTimelineFromFile` (FCPXML)** retorna `None` na FREE — pendente de
   investigação.
+- **Velocidade de clip (retime) não é controlável via API — nem Studio, nem
+  free.** `retime_clip` contorna gerando o clip já retimado via ffmpeg e
+  substituindo na timeline (não é um efeito nativo do Resolve).
 - Scripting externo (`dvr.scriptapp`) é **Studio-only** — na FREE, sempre
   passa pelo runner interno.

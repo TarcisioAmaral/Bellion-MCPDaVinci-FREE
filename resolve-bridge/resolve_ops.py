@@ -333,6 +333,115 @@ def set_transform(resolve, clip_name: str, timeline: Optional[str] = None,
                        + (f" (ocorrência {occurrence})" if occurrence > 1 else ""))
 
 
+def _atempo_chain(factor: float) -> str:
+    """atempo só aceita 0.5-2.0 por instância — encadeia pra fatores fora disso."""
+    if 0.5 <= factor <= 2.0:
+        return f"atempo={factor}"
+    stages = []
+    f = factor
+    while f > 2.0:
+        stages.append(2.0)
+        f /= 2.0
+    while f < 0.5:
+        stages.append(0.5)
+        f /= 0.5
+    stages.append(f)
+    return ",".join(f"atempo={s}" for s in stages)
+
+
+def retime_clip(resolve, clip_name: str, speed_percent: float, timeline: Optional[str] = None,
+                occurrence: int = 1, out_dir: Optional[str] = None):
+    """Muda a velocidade de um clip da timeline via ffmpeg (Resolve não expõe
+    retime por API — nem Studio, nem free). Renderiza um novo arquivo já
+    retimado (video+áudio), importa pro Media Pool e SUBSTITUI o clip na
+    timeline na mesma posição/track.
+
+    speed_percent: 100=normal, 125=25% mais rápido, 50=metade da velocidade.
+    """
+    project = _project(resolve)
+    tl = _timeline(project, timeline)
+    factor = speed_percent / 100.0
+    if factor <= 0:
+        raise RuntimeError("speed_percent precisa ser > 0.")
+    fps = float(project.GetSetting("timelineFrameRate") or 24)
+    seen = 0
+    target = None
+    track_index = None
+    for t_idx in range(1, int(tl.GetTrackCount("video")) + 1):
+        for item in tl.GetItemListInTrack("video", t_idx) or []:
+            if item.GetName() != clip_name:
+                continue
+            seen += 1
+            if seen != occurrence:
+                continue
+            target = item
+            track_index = t_idx
+            break
+        if target:
+            break
+    if target is None:
+        raise RuntimeError(f"Clip não encontrado na timeline: {clip_name}"
+                           + (f" (ocorrência {occurrence})" if occurrence > 1 else ""))
+    media = target.GetMediaPoolItem()
+    path = media.GetClipProperty("File Path") if media else None
+    if not path or not os.path.isfile(path):
+        raise RuntimeError(f"Não consegui resolver o arquivo fonte do clip {clip_name!r}.")
+    src_fps = float(media.GetClipProperty("FPS") or fps)
+    src_in_frames = (target.GetSourceStartFrame()
+                     if callable(getattr(target, "GetSourceStartFrame", None))
+                     else target.GetLeftOffset())
+    src_in_sec = src_in_frames / src_fps
+    dur_sec = target.GetDuration() / fps
+    record_sec = (target.GetStart() - tl.GetStartFrame()) / fps
+
+    stem, ext = os.path.splitext(os.path.basename(path))
+    out_dir = out_dir or os.path.dirname(path)
+    out_path = os.path.join(out_dir, f"{stem}_retime_{int(round(speed_percent))}pct{ext}")
+    # -ss/-t ANTES do -i (seek de input) — depois do -i eles interagem mal com
+    # o setpts (que rescala o tempo), e o trim acaba caindo fora do stream
+    # filtrado ("No filtered frames for output stream", saída vazia/261 bytes).
+    # -r EXPLÍCITO é obrigatório: sem isso o libx264 recalcula uma frame rate
+    # própria a partir do setpts (ex.: 30fps virou ~25fps num teste real),
+    # dessincronizando o cálculo de endFrame (que assume src_fps) da timeline.
+    cmd = ["ffmpeg", "-y", "-ss", str(src_in_sec), "-t", str(dur_sec), "-i", path,
+           "-vf", f"setpts=PTS/{factor}", "-af", _atempo_chain(factor),
+           "-r", str(src_fps),
+           "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+           "-c:a", "aac", "-movflags", "+faststart", out_path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    except FileNotFoundError:
+        raise RuntimeError("ffmpeg não encontrado no PATH — instale ou aponte o PATH.")
+    if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 1024:
+        tail = "\n".join(proc.stderr.splitlines()[-8:])
+        raise RuntimeError(f"ffmpeg falhou (exit {proc.returncode}): {tail}")
+
+    pool = project.GetMediaPool()
+    imported = pool.ImportMedia([out_path]) or []
+    if not imported:
+        raise RuntimeError(f"Import falhou pro arquivo retimado: {out_path}")
+    new_clip = imported[0]
+    new_dur_sec = dur_sec / factor
+
+    if not tl.DeleteClips([target], True):
+        raise RuntimeError("Falha ao remover o clip original antes de substituir.")
+    sub = {
+        "mediaPoolItem": new_clip,
+        "startFrame": 0,
+        "endFrame": int(round(new_dur_sec * src_fps)),
+        "recordFrame": int(tl.GetStartFrame() + round(record_sec * fps)),
+        "trackIndex": int(track_index),
+    }
+    items = pool.AppendToTimeline([sub]) or []
+    if not items:
+        raise RuntimeError("Clip retimado gerado e importado, mas AppendToTimeline falhou "
+                           f"ao recolocar na timeline (arquivo: {out_path}).")
+    return {"originalClip": clip_name, "speedPercent": speed_percent,
+            "outFile": out_path, "recordSec": record_sec,
+            "originalDurationSec": round(dur_sec, 3), "newDurationSec": round(new_dur_sec, 3),
+            "trackIndex": track_index}
+
+
 def duplicate_timeline(resolve, source: Optional[str] = None, new_name: Optional[str] = None):
     """Duplica uma timeline (edição template-safe: edita a cópia, preserva o modelo)."""
     project = _project(resolve)
@@ -539,6 +648,7 @@ OPS = {
     "append_to_timeline": append_to_timeline,
     "place_clip": place_clip,
     "set_transform": set_transform,
+    "retime_clip": retime_clip,
     "duplicate_timeline": duplicate_timeline,
     "add_marker": add_marker,
     "set_lut": set_lut,
